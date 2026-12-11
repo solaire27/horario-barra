@@ -140,3 +140,69 @@ test('revisar marca textos que no son turno', () => {
   const p = L.revisarSemana(g, CONFIG, demanda, {});
   assert.ok(p.some((x) => x.nivel === 'error' && x.msg.includes('no es un turno válido')));
 });
+
+// --- Tarea 3: quién va AM según las 2 semanas anteriores ---
+
+// Semanas reales publicadas: 30-nov (Nicolas AM) y 7-dic (Evandro AM).
+const sem30nov = {
+  nicolas: ['10:00-18:00', 'libre', '10:00-18:00', '10:00-18:00', '10:00-17:00', '10:00-17:00', '10:00-17:00'],
+  evandro: ['libre', '10:00-19:00', '17:00-01:00', '17:00-02:00', '14:30-00:00', '10:00-19:00', 'libre'],
+  javi: ['17:00-01:00', '17:00-01:00', 'libre', '19:00-02:00', '19:00-02:30', '19:00-02:30', '14:30-21:30'],
+};
+const sem7dic = {
+  nicolas: ['10:00-19:00', 'libre', '16:30-01:00', '15:00-00:00', 'compensado', '15:00-00:00', 'libre'],
+  evandro: ['libre', '10:00-18:00', '10:00-18:00', '10:00-18:00', '10:00-17:00', 'compensado', '10:00-17:00'],
+  javi: ['16:00-01:00', '16:00-01:00', 'libre', '17:00-02:00', '15:00-00:00', '10:00-18:30', 'libre'],
+};
+
+test('va AM quien estuvo PM las 2 semanas anteriores', () => {
+  assert.equal(L.quienVaAM([sem7dic, sem30nov], CONFIG), 'Javi');
+});
+
+test('sin las 2 semanas anteriores se usa el calendario', () => {
+  assert.equal(L.quienVaAM([sem7dic, null], CONFIG), null);
+  const r = L.generarSemana({ anio: 2026, mes: 12, dia: 14 }, CONFIG, plantillas, partTime, demanda, [sem7dic, null]);
+  assert.deepEqual(r.am, { nombre: 'Javi', fuente: 'calendario' });
+});
+
+test('el historial manda por sobre el calendario', () => {
+  // Calendario dice Javi (B), pero el historial dice que Evandro lleva 2 semanas PM.
+  const evandroPM = ['libre', '17:00-01:00', '17:00-01:00', '19:00-02:00', '19:00-02:30', '19:00-02:30', '17:00-00:00'];
+  const javiAM = ['10:00-19:00', '10:00-19:00', 'libre', '10:00-19:00', '10:00-19:00', '10:00-18:30', 'libre'];
+  const nicoAM = sem30nov.nicolas;
+  const previas = [
+    { nicolas: sem30nov.javi, evandro: evandroPM, javi: javiAM },
+    { nicolas: nicoAM, evandro: evandroPM, javi: sem30nov.javi },
+  ];
+  const r = L.generarSemana({ anio: 2026, mes: 12, dia: 14 }, CONFIG, plantillas, partTime, demanda, previas);
+  assert.equal(r.am.nombre, 'Evandro');
+  assert.equal(r.am.fuente, 'historial');
+  assert.equal(r.clave, 'A-N');
+});
+
+test('en cada plantilla, quien va AM tiene TODOS sus días AM', () => {
+  for (const tipo of Object.keys(CONFIG.amPorTipo)) {
+    for (const equipo of CONFIG.cicloDomingo) {
+      const fila = plantillas[tipo + '-' + equipo][CONFIG.amPorTipo[tipo].toLowerCase()];
+      const c = L.conteoAM(fila, CONFIG);
+      assert.equal(c.am, c.trabajados, tipo + '-' + equipo + ': ' + c.am + ' de ' + c.trabajados + ' días AM');
+    }
+  }
+});
+
+test('revisar marca si quien va AM tiene pocos días AM o alguien entra antes de las 10:00', () => {
+  const g = semanaVacia();
+  g[fila('Javi')] = ['17:30-01:00', '09:00-17:00', 'libre', '19:00-02:00', '19:00-02:30', '10:00-18:00', '10:00-17:00'];
+  const p = L.revisarSemana(g, CONFIG, demanda, {}, null, 'Javi').filter((x) => x.nivel === 'error' && x.fila === fila('Javi'));
+  assert.ok(p.some((x) => x.msg.includes('Javi va AM esta semana, pero solo tiene 3 de 6 días AM')));
+  assert.ok(p.some((x) => x.msg.includes('entra a las 09:00, antes del inicio (10:00)')));
+});
+
+test('revisar avisa si quien va AM tiene un día suelto en PM', () => {
+  const g = semanaVacia();
+  g[fila('Javi')] = ['10:00-19:00', '10:00-19:00', 'libre', '17:00-02:00', '10:00-19:00', '10:00-18:30', 'libre'];
+  const p = L.revisarSemana(g, CONFIG, demanda, {}, null, 'Javi').filter((x) => x.fila === fila('Javi') && x.msg.includes('entra PM'));
+  assert.equal(p.length, 1);
+  assert.equal(p[0].nivel, 'aviso');
+  assert.equal(p[0].dia, 3);
+});

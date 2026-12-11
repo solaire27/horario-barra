@@ -67,6 +67,59 @@ function genteDomingo(equipo, config) {
   return (config.equiposDomingo[equipo] || []).map(normalizar);
 }
 
+/** Cuenta los días trabajados de una fila y cuántos son AM (empiezan antes del corte). */
+function conteoAM(fila, config) {
+  const corte = aMinutos(config.corteAM);
+  let am = 0, trabajados = 0;
+  (fila || []).forEach(function (v) {
+    const t = parseTurno(v);
+    if (!t) return;
+    trabajados++;
+    if (t.ini < corte) am++;
+  });
+  return { am: am, trabajados: trabajados };
+}
+
+/** Una semana "fue AM" para alguien si más de la mitad de sus días fueron AM. */
+function fueSemanaAM(fila, config) {
+  const c = conteoAM(fila, config);
+  return c.trabajados > 0 && c.am * 2 > c.trabajados;
+}
+
+/**
+ * Regla principal: va AM el full time que estuvo PM en las 2 semanas anteriores.
+ * semanasPrevias = [semana -1, semana -2], cada una { nombreEnMinuscula: [7 textos] } o null.
+ * Devuelve el nombre, o null si falta historial o el resultado no es claro.
+ */
+function quienVaAM(semanasPrevias, config) {
+  if (!semanasPrevias || semanasPrevias.length < 2 || !semanasPrevias[0] || !semanasPrevias[1]) return null;
+  const candidatos = config.personas.filter(function (p) {
+    if (p.tipo !== 'full') return false;
+    return semanasPrevias.slice(0, 2).every(function (sem) {
+      const fila = sem[normalizar(p.nombre)];
+      return fila && !fueSemanaAM(fila, config);
+    });
+  });
+  return candidatos.length === 1 ? candidatos[0].nombre : null;
+}
+
+/** Decide quién va AM: por historial si se puede, si no por el calendario. */
+function decidirAM(lunes, config, semanasPrevias) {
+  const porHistorial = quienVaAM(semanasPrevias, config);
+  if (porHistorial) return { nombre: porHistorial, fuente: 'historial' };
+  const tipo = tipoSemana(lunes.anio, lunes.mes, lunes.dia, config);
+  return { nombre: config.amPorTipo[tipo], fuente: 'calendario' };
+}
+
+/** Letra de plantilla (A/B/C) de la persona que va AM. */
+function letraDeAM(nombre, config) {
+  const k = Object.keys(config.amPorTipo).filter(function (t) {
+    return normalizar(config.amPorTipo[t]) === normalizar(nombre);
+  });
+  if (!k.length) throw new Error(nombre + ' no está en amPorTipo (Config.js)');
+  return k[0];
+}
+
 /** "10:00-01:00=1; 17:00-19:00=2" -> arreglo de mínimos por bloque de 15 min. */
 function parseDemanda(texto) {
   const minimo = new Array(FIN_GRILLA / PASO).fill(0);
@@ -207,12 +260,13 @@ function deficitDia(turnos, dem) {
 }
 
 /**
- * Arma la semana: full time desde la plantilla de la rotación,
+ * Arma la semana: full time desde la plantilla (quién va AM + equipo del domingo),
  * part-time eligiendo la combinación que deja menos huecos según la Demanda.
  * Devuelve { tipo, grilla: [[7 textos] por persona en orden de config.personas] }.
  */
-function generarSemana(lunes, config, plantillas, partTime, demanda) {
-  const tipo = tipoSemana(lunes.anio, lunes.mes, lunes.dia, config);
+function generarSemana(lunes, config, plantillas, partTime, demanda, semanasPrevias) {
+  const am = decidirAM(lunes, config, semanasPrevias);
+  const tipo = letraDeAM(am.nombre, config);
   const equipo = equipoDomingo(lunes.anio, lunes.mes, lunes.dia, config);
   const clave = tipo + '-' + equipo; // ej. "B-N"
   const plantilla = plantillas[clave];
@@ -286,7 +340,7 @@ function generarSemana(lunes, config, plantillas, partTime, demanda) {
       Object.keys(op.turnos).forEach(function (d) { grilla[parts[k].fila][d] = op.turnos[d]; });
     });
   }
-  return { tipo: tipo, equipo: equipo, clave: clave, grilla: grilla };
+  return { tipo: tipo, equipo: equipo, clave: clave, am: am, grilla: grilla };
 }
 
 /**
@@ -294,8 +348,9 @@ function generarSemana(lunes, config, plantillas, partTime, demanda) {
  * dia/fila pueden ser null si el problema es de la semana completa.
  * lunesSiguiente: { nombreNormalizado: texto } para la regla de medianoche del domingo.
  * equipo: letra del equipo del domingo (E/N); si es null no se revisa el domingo.
+ * amEsperado: nombre de quien debe ir AM; si es null no se revisa.
  */
-function revisarSemana(grilla, config, demanda, lunesSiguiente, equipo) {
+function revisarSemana(grilla, config, demanda, lunesSiguiente, equipo, amEsperado) {
   const out = [];
   const add = function (nivel, dia, fila, msg) { out.push({ nivel: nivel, dia: dia, fila: fila, msg: msg }); };
   const corteAM = aMinutos(config.corteAM);
@@ -339,6 +394,24 @@ function revisarSemana(grilla, config, demanda, lunesSiguiente, equipo) {
     }
   });
 
+  // Quien va AM debe tener la mayoría de sus días en AM.
+  if (amEsperado) {
+    const f = config.personas.findIndex(function (p) { return normalizar(p.nombre) === normalizar(amEsperado); });
+    if (f >= 0) {
+      const c = conteoAM(grilla[f], config);
+      if (c.trabajados > 0 && c.am * 2 <= c.trabajados) {
+        add('error', null, f, amEsperado + ' va AM esta semana, pero solo tiene ' + c.am + ' de ' + c.trabajados + ' días AM');
+      } else {
+        // Tiene mayoría AM, pero algún día suelto en PM: aviso (puede ser una excepción acordada).
+        const corte = aMinutos(config.corteAM);
+        grilla[f].forEach(function (v, d) {
+          const t = parseTurno(v);
+          if (t && t.ini >= corte) add('aviso', d, f, amEsperado + ' va AM, pero el ' + DIAS[d] + ' entra PM (' + v + ')');
+        });
+      }
+    }
+  }
+
   // Equipo del domingo: a quien le toca debe estar; si trabaja otro, es un extra.
   if (equipo) {
     const toca = genteDomingo(equipo, config);
@@ -357,6 +430,12 @@ function revisarSemana(grilla, config, demanda, lunesSiguiente, equipo) {
     const dem = demanda[d];
 
     if (dem) {
+      turnos.forEach(function (x) {
+        if (x.t.ini < dem.ini) {
+          add('error', d, x.f, config.personas[x.f].nombre + ' ' + DIAS[d] + ': entra a las ' + aTexto(x.t.ini) +
+            ', antes del inicio (' + aTexto(dem.ini) + ')');
+        }
+      });
       const c = cobertura(turnos.map(function (x) { return x.t; }));
       rangos(c, function (n) { return n === 0; }, dem.ini, dem.fin).forEach(function (r) {
         add('error', d, null, DIAS[d] + ': barra vacía ' + r);
@@ -383,7 +462,7 @@ function revisarSemana(grilla, config, demanda, lunesSiguiente, equipo) {
 if (typeof module !== 'undefined') {
   module.exports = {
     DIAS, parseTurno, textoTurno, aTexto, aMinutos, horasPlanilla, horasTrabajadas,
-    tipoSemana, equipoDomingo, genteDomingo, parseDemanda, cobertura, leerDemanda, leerPlantillas, leerPartTime,
+    tipoSemana, equipoDomingo, genteDomingo, conteoAM, fueSemanaAM, quienVaAM, decidirAM, letraDeAM, parseDemanda, cobertura, leerDemanda, leerPlantillas, leerPartTime,
     opcionesPartTime, generarSemana, revisarSemana,
   };
 }

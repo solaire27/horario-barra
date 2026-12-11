@@ -17,8 +17,11 @@ const CONFIG = {
 
   // Rotación AM de 3 semanas: el lunes ancla es una semana tipo 'A'.
   // A = Evandro AM, B = Javi AM, C = Nicolas AM (16-nov-2026 fue A).
+  // Solo se usa si no se encuentran publicadas las 2 semanas anteriores:
+  // lo normal es que vaya AM quien estuvo PM las últimas 2 semanas.
   anclaRotacion: { anio: 2026, mes: 11, dia: 16 },
   ciclo: ['A', 'B', 'C'],
+  amPorTipo: { A: 'Evandro', B: 'Javi', C: 'Nicolas' },
 
   // Equipos del domingo: se alternan TODAS las semanas.
   // E = Evandro + Matias + Maria (Cote), N = Maria (Cote) + Nicolas + Javi.
@@ -61,18 +64,18 @@ const CONFIG = {
       ['A-N', 'Nicolas', '10:00-18:00', 'libre', '17:00-01:00', '19:30-02:00', '19:30-02:30', '10:00-18:00', '14:00-21:30'],
       ['A-N', 'Evandro', 'libre', '10:00-19:00', '10:00-19:00', '10:00-19:00', '10:00-19:00', '10:00-18:30', 'libre'],
       ['A-N', 'Javi', '17:00-01:00', '17:00-01:00', 'libre', '19:00-02:00', '19:00-02:30', '19:00-02:30', '17:00-00:00'],
-      // B-E: Javi AM, domingo Evandro (23-nov, con tu cambio a Javi)
+      // B-E: Javi AM todos sus días, domingo Evandro (23-nov, con tu cambio del jueves)
       ['B-E', 'Nicolas', '17:00-01:00', 'libre', '10:00-19:00', '17:00-02:00', '17:00-02:30', '15:00-00:00', 'libre'],
-      ['B-E', 'Evandro', 'libre', '17:00-01:00', '17:00-01:00', '10:00-17:00', '19:00-02:30', '19:00-02:30', '17:00-00:00'],
-      ['B-E', 'Javi', '10:00-19:00', '10:00-19:00', 'libre', '17:00-02:00', '10:00-19:00', '10:00-18:30', 'libre'],
-      // B-N: Javi AM, domingo Nico + Javi (19-oct)
-      ['B-N', 'Nicolas', '10:00-18:30', 'libre', '10:00-18:00', '19:00-02:00', '19:30-02:30', '19:30-02:30', '14:00-21:30'],
-      ['B-N', 'Evandro', 'libre', '16:00-01:00', '16:30-01:00', '10:00-19:30', '10:00-19:30', '16:00-00:00', 'libre'],
-      ['B-N', 'Javi', '17:30-01:00', '09:00-17:00', 'libre', '19:00-02:00', '19:00-02:30', '10:00-18:00', '10:00-17:00'],
+      ['B-E', 'Evandro', 'libre', '17:00-01:00', '17:00-01:00', '19:00-02:00', '19:00-02:30', '19:00-02:30', '17:00-00:00'],
+      ['B-E', 'Javi', '10:00-19:00', '10:00-19:00', 'libre', '10:00-19:00', '10:00-19:00', '10:00-18:30', 'libre'],
+      // B-N: Javi AM los 6 días que trabaja, domingo Nico + Javi (armada con el patrón AM de 6 días)
+      ['B-N', 'Nicolas', '17:00-01:00', 'libre', '10:00-18:00', '19:00-02:00', '19:30-02:30', '19:00-02:30', '14:00-21:30'],
+      ['B-N', 'Evandro', 'libre', '16:00-01:00', '16:30-01:00', '17:00-02:00', '17:30-02:30', '15:00-00:00', 'libre'],
+      ['B-N', 'Javi', '10:00-18:00', '10:00-18:00', 'libre', '10:00-18:00', '10:00-17:00', '10:00-17:00', '10:00-17:00'],
       // C-E: Nicolas AM, domingo Evandro (9-nov)
       ['C-E', 'Nicolas', '10:00-19:30', 'libre', '10:00-19:30', '10:00-19:30', '10:00-19:00', '10:00-17:00', 'libre'],
       ['C-E', 'Evandro', 'libre', '10:00-18:00', '17:00-01:00', '19:00-02:00', '19:00-02:30', '19:00-02:30', '14:30-21:30'],
-      ['C-E', 'Javi', '16:30-01:00', '16:30-01:00', 'libre', '17:00-02:00', '09:00-18:30', '15:00-00:00', 'libre'],
+      ['C-E', 'Javi', '16:30-01:00', '16:30-01:00', 'libre', '17:00-02:00', '10:00-19:30', '15:00-00:00', 'libre'],
       // C-N: Nicolas AM, domingo Nico + Javi (21-sep)
       ['C-N', 'Nicolas', '10:00-18:00', 'libre', '10:00-18:00', '10:00-18:00', '10:00-17:00', '10:00-17:00', '10:00-17:00'],
       ['C-N', 'Evandro', 'libre', '16:00-01:00', '16:00-01:00', '17:00-02:00', '17:00-02:30', '16:00-00:00', 'libre'],
