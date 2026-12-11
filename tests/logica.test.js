@@ -24,10 +24,28 @@ test('la rotación sigue A, B, C desde el 16-nov-2026', () => {
   assert.equal(L.tipoSemana(2026, 11, 9, CONFIG), 'C'); // también hacia atrás
 });
 
-test('generarSemana pone a los full time según la plantilla del tipo', () => {
+test('el equipo del domingo se alterna cada semana desde el 23-nov-2026', () => {
+  assert.equal(L.equipoDomingo(2026, 11, 23, CONFIG), 'E');
+  assert.equal(L.equipoDomingo(2026, 11, 30, CONFIG), 'N');
+  assert.equal(L.equipoDomingo(2026, 12, 7, CONFIG), 'E');
+  assert.equal(L.equipoDomingo(2026, 12, 14, CONFIG), 'N');
+  assert.equal(L.equipoDomingo(2026, 11, 16, CONFIG), 'N'); // también hacia atrás
+});
+
+test('generarSemana usa la plantilla tipo AM + equipo del domingo', () => {
   const r = L.generarSemana({ anio: 2026, mes: 12, dia: 14 }, CONFIG, plantillas, partTime, demanda);
-  assert.equal(r.tipo, 'B');
-  assert.deepEqual(r.grilla[fila('Javi')], plantillas.B.javi);
+  assert.equal(r.clave, 'B-N');
+  assert.deepEqual(r.grilla[fila('Javi')], plantillas['B-N'].javi);
+});
+
+test('el domingo trabaja exactamente el equipo que toca', () => {
+  for (let k = 0; k < 6; k++) {
+    const lunes = new Date(Date.UTC(2026, 10, 16 + 7 * k));
+    const f = { anio: lunes.getUTCFullYear(), mes: lunes.getUTCMonth() + 1, dia: lunes.getUTCDate() };
+    const r = L.generarSemana(f, CONFIG, plantillas, partTime, demanda);
+    const trabajan = CONFIG.personas.filter((p, i) => L.parseTurno(r.grilla[i][6])).map((p) => p.nombre).sort();
+    assert.deepEqual(trabajan, CONFIG.equiposDomingo[r.equipo].slice().sort(), 'semana del ' + f.dia + '/' + f.mes);
+  }
 });
 
 test('los part-time no pasan su tope de horas ni trabajan fuera de sus días', () => {
@@ -45,12 +63,28 @@ test('los part-time no pasan su tope de horas ni trabajan fuera de sus días', (
   }
 });
 
-test('las semanas generadas con las plantillas iniciales no tienen errores', () => {
-  for (const dia of [16, 23, 30]) {
-    const r = L.generarSemana({ anio: 2026, mes: 11, dia }, CONFIG, plantillas, partTime, demanda);
-    const errores = L.revisarSemana(r.grilla, CONFIG, demanda, {}).filter((p) => p.nivel === 'error');
-    assert.deepEqual(errores, [], 'semana del ' + dia);
+test('las 6 combinaciones de plantilla generan semanas sin errores', () => {
+  const claves = new Set();
+  for (let k = 0; k < 6; k++) {
+    const lunes = new Date(Date.UTC(2026, 10, 16 + 7 * k));
+    const f = { anio: lunes.getUTCFullYear(), mes: lunes.getUTCMonth() + 1, dia: lunes.getUTCDate() };
+    const r = L.generarSemana(f, CONFIG, plantillas, partTime, demanda);
+    claves.add(r.clave);
+    const errores = L.revisarSemana(r.grilla, CONFIG, demanda, {}, r.equipo).filter((p) => p.nivel === 'error');
+    assert.deepEqual(errores, [], 'semana ' + r.clave);
   }
+  assert.equal(claves.size, 6);
+});
+
+test('revisar marca el domingo según el equipo', () => {
+  const g = semanaVacia();
+  g[fila('Maria')][6] = '10:00-17:00';
+  g[fila('Nicolas')][6] = '14:00-21:30';
+  g[fila('Matias')][6] = '13:30-21:30'; // no es su domingo: extra
+  const p = L.revisarSemana(g, CONFIG, demanda, {}, 'N').filter((x) => x.msg.includes('le toca') || x.msg.includes('no es su domingo'));
+  assert.ok(p.some((x) => x.nivel === 'error' && x.msg.includes('le toca a Javi')));
+  assert.ok(p.some((x) => x.nivel === 'aviso' && x.msg.includes('Matias trabaja, pero no es su domingo')));
+  assert.equal(p.filter((x) => x.nivel === 'error').length, 1);
 });
 
 test('revisar detecta la barra vacía', () => {
@@ -90,13 +124,19 @@ test('regla de medianoche: de jueves en adelante, si mañana es libre sale a las
   assert.deepEqual(p.map((x) => [x.fila, x.dia]), [[fila('Nicolas'), 6], [fila('Javi'), 4]].sort((a, b) => a[0] - b[0]));
 });
 
-test('revisar marca a María sobre 21,5 h y textos raros', () => {
+test('horas sobre el contrato de un part-time son aviso de extra, no error', () => {
   const g = semanaVacia();
-  g[fila('Maria')][4] = '10:00-17:30';
-  g[fila('Maria')][5] = '10:00-17:30';
-  g[fila('Maria')][6] = '10:00-17:30';
+  g[fila('Matias')][4] = '18:00-02:00';
+  g[fila('Matias')][5] = '18:00-02:00';
+  g[fila('Matias')][6] = '13:30-21:30';
+  const p = L.revisarSemana(g, CONFIG, demanda, {}).filter((x) => x.fila === fila('Matias'));
+  assert.ok(p.some((x) => x.nivel === 'aviso' && x.msg.includes('8 h extra sobre su contrato de 16 h')));
+  assert.ok(!p.some((x) => x.nivel === 'error'));
+});
+
+test('revisar marca textos que no son turno', () => {
+  const g = semanaVacia();
   g[fila('Matias')][4] = '18:00 a 02:00';
   const p = L.revisarSemana(g, CONFIG, demanda, {});
-  assert.ok(p.some((x) => x.msg.includes('Maria: 22.5 h en la semana (máx 21.5)')));
-  assert.ok(p.some((x) => x.msg.includes('no es un turno válido')));
+  assert.ok(p.some((x) => x.nivel === 'error' && x.msg.includes('no es un turno válido')));
 });

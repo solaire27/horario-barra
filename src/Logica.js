@@ -53,6 +53,20 @@ function tipoSemana(anio, mes, dia, config) {
   return config.ciclo[((semanas % n) + n) % n];
 }
 
+/** Letra del equipo del domingo (E/N) para la semana de ese lunes. */
+function equipoDomingo(anio, mes, dia, config) {
+  const a = config.anclaDomingo;
+  const dif = Date.UTC(anio, mes - 1, dia) - Date.UTC(a.anio, a.mes - 1, a.dia);
+  const semanas = Math.round(dif / (7 * 86400000));
+  const n = config.cicloDomingo.length;
+  return config.cicloDomingo[((semanas % n) + n) % n];
+}
+
+/** Nombres (en minúscula) de quienes trabajan el domingo de esa semana. */
+function genteDomingo(equipo, config) {
+  return (config.equiposDomingo[equipo] || []).map(normalizar);
+}
+
 /** "10:00-01:00=1; 17:00-19:00=2" -> arreglo de mínimos por bloque de 15 min. */
 function parseDemanda(texto) {
   const minimo = new Array(FIN_GRILLA / PASO).fill(0);
@@ -199,13 +213,19 @@ function deficitDia(turnos, dem) {
  */
 function generarSemana(lunes, config, plantillas, partTime, demanda) {
   const tipo = tipoSemana(lunes.anio, lunes.mes, lunes.dia, config);
-  const plantilla = plantillas[tipo];
-  if (!plantilla) throw new Error('No hay plantilla para la semana tipo ' + tipo + ' en la hoja Plantillas');
+  const equipo = equipoDomingo(lunes.anio, lunes.mes, lunes.dia, config);
+  const clave = tipo + '-' + equipo; // ej. "B-N"
+  const plantilla = plantillas[clave];
+  if (!plantilla) {
+    throw new Error('No hay plantilla "' + clave + '" en la hoja Plantillas. Si tu hoja todavía usa A/B/C, ' +
+      'renómbrala (ej. Plantillas viejas) y usa Horarios → Crear hojas de configuración.');
+  }
+  const domingo = genteDomingo(equipo, config);
 
   const grilla = config.personas.map(function (p) {
     if (p.tipo === 'full') {
       const fila = plantilla[normalizar(p.nombre)];
-      if (!fila) throw new Error('Falta ' + p.nombre + ' en la plantilla ' + tipo);
+      if (!fila) throw new Error('Falta ' + p.nombre + ' en la plantilla ' + clave);
       return fila.slice();
     }
     return new Array(7).fill('no');
@@ -219,8 +239,17 @@ function generarSemana(lunes, config, plantillas, partTime, demanda) {
   const parts = [];
   config.personas.forEach(function (p, i) {
     if (p.tipo !== 'part') return;
-    const reglas = partTime[normalizar(p.nombre)];
-    if (!reglas) return; // sin reglas: queda "no" toda la semana
+    const original = partTime[normalizar(p.nombre)];
+    if (!original) return; // sin reglas: queda "no" toda la semana
+    // El domingo lo manda el equipo: si le toca, es obligatorio; si no, no puede.
+    const reglas = Object.assign({}, original, {
+      dias: original.dias.filter(function (d) { return d !== 6; }),
+      obligatorios: original.obligatorios.filter(function (d) { return d !== 6; }),
+    });
+    if (domingo.indexOf(normalizar(p.nombre)) >= 0) {
+      reglas.dias = reglas.dias.concat([6]);
+      reglas.obligatorios = reglas.obligatorios.concat([6]);
+    }
     parts.push({ fila: i, opciones: opcionesPartTime(p, reglas) });
   });
 
@@ -257,15 +286,16 @@ function generarSemana(lunes, config, plantillas, partTime, demanda) {
       Object.keys(op.turnos).forEach(function (d) { grilla[parts[k].fila][d] = op.turnos[d]; });
     });
   }
-  return { tipo: tipo, grilla: grilla };
+  return { tipo: tipo, equipo: equipo, clave: clave, grilla: grilla };
 }
 
 /**
  * Revisa una semana. Devuelve [{nivel: 'error'|'aviso', dia, fila, msg}].
  * dia/fila pueden ser null si el problema es de la semana completa.
  * lunesSiguiente: { nombreNormalizado: texto } para la regla de medianoche del domingo.
+ * equipo: letra del equipo del domingo (E/N); si es null no se revisa el domingo.
  */
-function revisarSemana(grilla, config, demanda, lunesSiguiente) {
+function revisarSemana(grilla, config, demanda, lunesSiguiente, equipo) {
   const out = [];
   const add = function (nivel, dia, fila, msg) { out.push({ nivel: nivel, dia: dia, fila: fila, msg: msg }); };
   const corteAM = aMinutos(config.corteAM);
@@ -297,7 +327,7 @@ function revisarSemana(grilla, config, demanda, lunesSiguiente) {
       }
     }
     if (p.maxPlanilla != null && planilla > p.maxPlanilla + 1e-9) {
-      add('error', null, f, p.nombre + ': ' + planilla + ' h en la semana (máx ' + p.maxPlanilla + ')');
+      add('aviso', null, f, p.nombre + ': ' + planilla + ' h en la semana, ' + (planilla - p.maxPlanilla) + ' h extra sobre su contrato de ' + p.maxPlanilla + ' h');
     }
     if (p.maxTrabajadas != null) {
       if (trabajadas > p.maxTrabajadas + 1e-9) add('error', null, f, p.nombre + ': ' + trabajadas + ' h trabajadas (máx ' + p.maxTrabajadas + ')');
@@ -308,6 +338,17 @@ function revisarSemana(grilla, config, demanda, lunesSiguiente) {
       if (!tieneLibre && diasTrab >= 6) add('aviso', null, f, p.nombre + ': no tiene ningún día marcado "libre"');
     }
   });
+
+  // Equipo del domingo: a quien le toca debe estar; si trabaja otro, es un extra.
+  if (equipo) {
+    const toca = genteDomingo(equipo, config);
+    config.personas.forEach(function (p, f) {
+      const trabaja = !!parseTurno(grilla[f][6]);
+      const leToca = toca.indexOf(normalizar(p.nombre)) >= 0;
+      if (leToca && !trabaja) add('error', 6, f, 'domingo: le toca a ' + p.nombre + ' (equipo ' + equipo + ')');
+      if (!leToca && trabaja) add('aviso', 6, f, 'domingo: ' + p.nombre + ' trabaja, pero no es su domingo (extra)');
+    });
+  }
 
   // Reglas por día.
   for (let d = 0; d < 7; d++) {
@@ -342,7 +383,7 @@ function revisarSemana(grilla, config, demanda, lunesSiguiente) {
 if (typeof module !== 'undefined') {
   module.exports = {
     DIAS, parseTurno, textoTurno, aTexto, aMinutos, horasPlanilla, horasTrabajadas,
-    tipoSemana, parseDemanda, cobertura, leerDemanda, leerPlantillas, leerPartTime,
+    tipoSemana, equipoDomingo, genteDomingo, parseDemanda, cobertura, leerDemanda, leerPlantillas, leerPartTime,
     opcionesPartTime, generarSemana, revisarSemana,
   };
 }

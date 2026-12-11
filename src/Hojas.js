@@ -54,7 +54,8 @@ function crearHojasConfig() {
     creadas.push(nombre);
   };
   crear(h.plantillas, ['Semana', 'Persona'].concat(DIAS), s.plantillas,
-    'Semana A = la del lunes 16-11-2026 (Evandro AM), luego B (Javi AM) y C (Nicolas AM), y se repite.');
+    'Semana = tipo AM + equipo del domingo. A = Evandro AM, B = Javi AM, C = Nicolas AM (16-11-2026 fue A). ' +
+    'E = domingo Evandro + Matias + Maria, N = domingo Maria + Nicolas + Javi (23-11-2026 fue E).');
   crear(h.partTime, ['Persona', 'Días posibles', 'Días por semana', 'Días obligatorios', 'Opciones de turno'], s.partTime,
     'Días con letras L,M,X,J,V,S,D. Opciones separadas por coma, la primera es la preferida.');
   crear(h.demanda, ['Día', 'Inicio cobertura', 'Cierre', 'Mínimo de personas'], s.demanda,
@@ -124,7 +125,8 @@ function generarBorrador() {
 
   const hoja = hojaBorrador_();
   hoja.clear();
-  hoja.getRange(1, 1, 1, 4).setValues([['Semana del lunes', '', 'Tipo', res.tipo]]);
+  hoja.getRange(1, 1, 1, 6).setValues([['Semana del lunes', '', 'Plantilla', res.clave, 'Domingo',
+    CONFIG.equiposDomingo[res.equipo].join(', ')]]);
   hoja.getRange(1, 2).setNumberFormat('@').setValue(textoFecha_(lunes));
   hoja.getRange(1, 1).setFontWeight('bold');
   escribirBloque_(hoja, FILA_DIAS_BORRADOR, etiquetasDias_(lunes, lunes.mes), res.grilla);
@@ -142,13 +144,15 @@ function revisarBorrador() {
   const grilla = hoja.getRange(FILA_DIAS_BORRADOR + 1, 2, n, 7).getDisplayValues();
 
   const cfg = leerConfigHojas_();
+  const equipo = equipoDomingo(lunes.anio, lunes.mes, lunes.dia, CONFIG);
   // Para la regla del domingo: qué tiene cada full time el lunes siguiente según la rotación.
   const sig = sumarDias_(lunes, 7);
-  const plantillaSig = cfg.plantillas[tipoSemana(sig.anio, sig.mes, sig.dia, CONFIG)] || {};
+  const claveSig = tipoSemana(sig.anio, sig.mes, sig.dia, CONFIG) + '-' + equipoDomingo(sig.anio, sig.mes, sig.dia, CONFIG);
+  const plantillaSig = cfg.plantillas[claveSig] || {};
   const lunesSiguiente = {};
   Object.keys(plantillaSig).forEach(function (k) { lunesSiguiente[k] = plantillaSig[k][0]; });
 
-  const problemas = revisarSemana(grilla, CONFIG, cfg.demanda, lunesSiguiente);
+  const problemas = revisarSemana(grilla, CONFIG, cfg.demanda, lunesSiguiente, equipo);
 
   // Colores: rojo = error, amarillo = aviso. El rojo gana.
   const fondos = grilla.map(function (fila) { return fila.map(function () { return null; }); });
