@@ -1,0 +1,348 @@
+/**
+ * Logica.js — lógica pura (no usa SpreadsheetApp).
+ * Por eso se puede probar en tu PC con Node: `npm test`.
+ * Todas las horas se manejan en minutos desde las 00:00 del día del turno;
+ * un turno que cruza la medianoche termina después de 1440 (ej. 02:30 = 1590).
+ */
+const DIAS = ['lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado', 'domingo'];
+const LETRAS_DIA = { L: 0, M: 1, X: 2, J: 3, V: 4, S: 5, D: 6 };
+const PASO = 15;          // resolución de la revisión: bloques de 15 min
+const FIN_GRILLA = 1620;  // revisamos hasta las 03:00 del día siguiente
+
+function pad2(n) { return (n < 10 ? '0' : '') + n; }
+
+function aMinutos(hhmm) {
+  const m = String(hhmm).trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+function aTexto(min) {
+  const t = ((min % 1440) + 1440) % 1440;
+  return pad2(Math.floor(t / 60)) + ':' + pad2(t % 60);
+}
+
+/** "17:00-02:30" -> {ini: 1020, fin: 1590}. Devuelve null si no es un turno. */
+function parseTurno(texto) {
+  if (typeof texto !== 'string') return null;
+  const m = texto.trim().match(/^(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  let ini = Number(m[1]) * 60 + Number(m[2]);
+  let fin = Number(m[3]) * 60 + Number(m[4]);
+  if (ini < 360) { ini += 1440; fin += 1440; } // empieza de madrugada = día siguiente
+  if (fin <= ini) fin += 1440;
+  return { ini: ini, fin: fin };
+}
+
+function textoTurno(t) { return aTexto(t.ini) + '-' + aTexto(t.fin); }
+
+function normalizar(texto) { return String(texto == null ? '' : texto).trim().toLowerCase(); }
+
+function horasPlanilla(turno) { return (turno.fin - turno.ini) / 60; }
+
+function horasTrabajadas(turno, config) {
+  return horasPlanilla(turno) - config.colacionMin / 60;
+}
+
+/** Letra de la semana (A/B/C) según la rotación. Recibe año, mes (1-12), día del lunes. */
+function tipoSemana(anio, mes, dia, config) {
+  const a = config.anclaRotacion;
+  const dif = Date.UTC(anio, mes - 1, dia) - Date.UTC(a.anio, a.mes - 1, a.dia);
+  const semanas = Math.round(dif / (7 * 86400000));
+  const n = config.ciclo.length;
+  return config.ciclo[((semanas % n) + n) % n];
+}
+
+/** "10:00-01:00=1; 17:00-19:00=2" -> arreglo de mínimos por bloque de 15 min. */
+function parseDemanda(texto) {
+  const minimo = new Array(FIN_GRILLA / PASO).fill(0);
+  String(texto || '').split(';').forEach(function (parte) {
+    const p = parte.trim();
+    if (!p) return;
+    const m = p.match(/^(.+?)\s*=\s*(\d+)$/);
+    if (!m) throw new Error('Demanda mal escrita: "' + p + '" (usa 10:00-17:00=2)');
+    const t = parseTurno(m[1]);
+    if (!t) throw new Error('Rango mal escrito en demanda: "' + m[1] + '"');
+    for (let x = t.ini; x < t.fin && x < FIN_GRILLA; x += PASO) {
+      const i = x / PASO;
+      minimo[i] = Math.max(minimo[i], Number(m[2]));
+    }
+  });
+  return minimo;
+}
+
+/** Cuántas personas hay en cada bloque de 15 min para una lista de turnos. */
+function cobertura(turnos) {
+  const c = new Array(FIN_GRILLA / PASO).fill(0);
+  turnos.forEach(function (t) {
+    for (let x = t.ini; x < t.fin && x < FIN_GRILLA; x += PASO) c[x / PASO]++;
+  });
+  return c;
+}
+
+/** Junta bloques seguidos que cumplen una condición en rangos "hh:mm-hh:mm". */
+function rangos(arr, cumple, desde, hasta) {
+  const out = [];
+  let ini = null;
+  for (let x = desde; x <= hasta; x += PASO) {
+    const ok = x < hasta && cumple(arr[x / PASO], x);
+    if (ok && ini === null) ini = x;
+    if (!ok && ini !== null) { out.push(aTexto(ini) + '-' + aTexto(x)); ini = null; }
+  }
+  return out;
+}
+
+/** Lee la hoja Demanda (filas ya leídas) a un objeto por día. */
+function leerDemanda(filas) {
+  const porDia = {};
+  filas.forEach(function (f) {
+    const d = DIAS.indexOf(normalizar(f[0]));
+    if (d < 0) return;
+    const ini = aMinutos(f[1]);
+    let fin = aMinutos(f[2]);
+    if (ini === null || fin === null) throw new Error('Hora de apertura/cierre mal escrita en Demanda (' + f[0] + ')');
+    if (fin <= ini) fin += 1440;
+    porDia[d] = { ini: ini, fin: fin, minimo: parseDemanda(f[3]) };
+  });
+  return porDia;
+}
+
+/** Hoja Plantillas -> { A: { nicolas: [7 textos] }, B: ... } */
+function leerPlantillas(filas) {
+  const out = {};
+  filas.forEach(function (f) {
+    const tipo = String(f[0] || '').trim().toUpperCase();
+    const nombre = normalizar(f[1]);
+    if (!tipo || !nombre) return;
+    out[tipo] = out[tipo] || {};
+    out[tipo][nombre] = f.slice(2, 9).map(function (v) { return String(v == null ? '' : v).trim(); });
+  });
+  return out;
+}
+
+/** Hoja Part-time -> { maria: {dias, cantidad, obligatorios, opciones} } */
+function leerPartTime(filas) {
+  const out = {};
+  const letras = function (txt) {
+    return String(txt || '').split(',').map(function (s) { return s.trim().toUpperCase(); })
+      .filter(Boolean).map(function (s) {
+        if (!(s in LETRAS_DIA)) throw new Error('Día "' + s + '" no válido en Part-time (usa L,M,X,J,V,S,D)');
+        return LETRAS_DIA[s];
+      });
+  };
+  filas.forEach(function (f) {
+    const nombre = normalizar(f[0]);
+    if (!nombre) return;
+    const opciones = String(f[4] || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+    opciones.forEach(function (o) {
+      if (!parseTurno(o)) throw new Error('Turno "' + o + '" mal escrito en Part-time (' + f[0] + ')');
+    });
+    out[nombre] = {
+      dias: letras(f[1]),
+      cantidad: Number(f[2]) || 0,
+      obligatorios: letras(f[3]),
+      opciones: opciones,
+    };
+  });
+  return out;
+}
+
+/** Todas las combinaciones de k elementos de una lista. */
+function combinaciones(lista, k) {
+  if (k === 0) return [[]];
+  if (lista.length < k) return [];
+  const [primero, ...resto] = lista;
+  return combinaciones(resto, k - 1).map(function (c) { return [primero].concat(c); })
+    .concat(combinaciones(resto, k));
+}
+
+/** Posibles semanas de UN part-time: lista de { turnos: {dia: texto}, horas }. */
+function opcionesPartTime(persona, reglas) {
+  const libres = reglas.dias.filter(function (d) { return reglas.obligatorios.indexOf(d) < 0; });
+  const faltan = reglas.cantidad - reglas.obligatorios.length;
+  const out = [];
+  combinaciones(libres, Math.max(0, faltan)).forEach(function (extra) {
+    const dias = reglas.obligatorios.concat(extra).sort();
+    const recorrer = function (i, actual, horas, orden) {
+      if (i === dias.length) {
+        if (horas <= persona.maxPlanilla + 1e-9) out.push({ turnos: Object.assign({}, actual), horas: horas, orden: orden });
+        return;
+      }
+      reglas.opciones.forEach(function (op, idx) {
+        actual[dias[i]] = op;
+        recorrer(i + 1, actual, horas + horasPlanilla(parseTurno(op)), orden + idx);
+        delete actual[dias[i]];
+      });
+    };
+    recorrer(0, {}, 0, 0);
+  });
+  return out;
+}
+
+/** Cuánta gente falta (en bloques de 15 min) en un día. */
+function deficitDia(turnos, dem) {
+  if (!dem) return { falta: 0, sobra: 0 };
+  const c = cobertura(turnos);
+  let falta = 0, sobra = 0;
+  for (let x = dem.ini; x < dem.fin; x += PASO) {
+    const i = x / PASO;
+    if (c[i] < dem.minimo[i]) falta += dem.minimo[i] - c[i];
+    else sobra += c[i] - dem.minimo[i];
+  }
+  return { falta: falta, sobra: sobra };
+}
+
+/**
+ * Arma la semana: full time desde la plantilla de la rotación,
+ * part-time eligiendo la combinación que deja menos huecos según la Demanda.
+ * Devuelve { tipo, grilla: [[7 textos] por persona en orden de config.personas] }.
+ */
+function generarSemana(lunes, config, plantillas, partTime, demanda) {
+  const tipo = tipoSemana(lunes.anio, lunes.mes, lunes.dia, config);
+  const plantilla = plantillas[tipo];
+  if (!plantilla) throw new Error('No hay plantilla para la semana tipo ' + tipo + ' en la hoja Plantillas');
+
+  const grilla = config.personas.map(function (p) {
+    if (p.tipo === 'full') {
+      const fila = plantilla[normalizar(p.nombre)];
+      if (!fila) throw new Error('Falta ' + p.nombre + ' en la plantilla ' + tipo);
+      return fila.slice();
+    }
+    return new Array(7).fill('no');
+  });
+
+  // Turnos fijos de cada día (los full time).
+  const base = DIAS.map(function (_, d) {
+    return grilla.map(function (fila) { return parseTurno(fila[d]); }).filter(Boolean);
+  });
+
+  const parts = [];
+  config.personas.forEach(function (p, i) {
+    if (p.tipo !== 'part') return;
+    const reglas = partTime[normalizar(p.nombre)];
+    if (!reglas) return; // sin reglas: queda "no" toda la semana
+    parts.push({ fila: i, opciones: opcionesPartTime(p, reglas) });
+  });
+
+  // Búsqueda completa: pocas combinaciones (miles), Apps Script lo hace en segundos.
+  let mejor = null;
+  const extra = DIAS.map(function () { return []; });
+  const buscar = function (k, ordenTotal, elegidas) {
+    if (k === parts.length) {
+      let falta = 0, sobra = 0;
+      for (let d = 0; d < 7; d++) {
+        const r = deficitDia(base[d].concat(extra[d]), demanda[d]);
+        falta += r.falta; sobra += r.sobra;
+      }
+      const puntaje = falta * 1000 + sobra + ordenTotal * 0.01;
+      if (!mejor || puntaje < mejor.puntaje) mejor = { puntaje: puntaje, elegidas: elegidas.slice(), falta: falta };
+      return;
+    }
+    parts[k].opciones.forEach(function (op) {
+      const agregados = [];
+      Object.keys(op.turnos).forEach(function (d) {
+        extra[d].push(parseTurno(op.turnos[d]));
+        agregados.push(d);
+      });
+      elegidas.push(op);
+      buscar(k + 1, ordenTotal + op.orden, elegidas);
+      elegidas.pop();
+      agregados.forEach(function (d) { extra[d].pop(); });
+    });
+  };
+  buscar(0, 0, []);
+
+  if (mejor) {
+    mejor.elegidas.forEach(function (op, k) {
+      Object.keys(op.turnos).forEach(function (d) { grilla[parts[k].fila][d] = op.turnos[d]; });
+    });
+  }
+  return { tipo: tipo, grilla: grilla };
+}
+
+/**
+ * Revisa una semana. Devuelve [{nivel: 'error'|'aviso', dia, fila, msg}].
+ * dia/fila pueden ser null si el problema es de la semana completa.
+ * lunesSiguiente: { nombreNormalizado: texto } para la regla de medianoche del domingo.
+ */
+function revisarSemana(grilla, config, demanda, lunesSiguiente) {
+  const out = [];
+  const add = function (nivel, dia, fila, msg) { out.push({ nivel: nivel, dia: dia, fila: fila, msg: msg }); };
+  const corteAM = aMinutos(config.corteAM);
+
+  // Formato y topes por persona.
+  config.personas.forEach(function (p, f) {
+    let planilla = 0, trabajadas = 0, diasTrab = 0, tieneLibre = false;
+    for (let d = 0; d < 7; d++) {
+      const v = grilla[f][d];
+      const t = parseTurno(v);
+      if (!t) {
+        const e = normalizar(v);
+        if (e === 'libre') tieneLibre = true;
+        if (e && config.estados.indexOf(e) < 0) add('error', d, f, p.nombre + ': "' + v + '" no es un turno válido (usa 10:00-18:00)');
+        continue;
+      }
+      diasTrab++;
+      planilla += horasPlanilla(t);
+      trabajadas += horasTrabajadas(t, config);
+      if (horasTrabajadas(t, config) > config.maxTrabajadasDia + 1e-9) {
+        add('error', d, f, p.nombre + ' ' + DIAS[d] + ': ' + horasTrabajadas(t, config) + ' h trabajadas (máx ' + config.maxTrabajadasDia + ')');
+      }
+      // Regla de medianoche: de jueves a domingo, si mañana tiene libre, sale a las 00:00 como máximo.
+      if (config.diasReglaMedianoche.indexOf(d) >= 0 && t.fin > 1440) {
+        const manana = d < 6 ? grilla[f][d + 1] : (lunesSiguiente || {})[normalizar(p.nombre)];
+        if (normalizar(manana) === 'libre') {
+          add('error', d, f, p.nombre + ' ' + DIAS[d] + ': sale a las ' + aTexto(t.fin) + ' y al día siguiente tiene libre (debe salir 00:00 máx)');
+        }
+      }
+    }
+    if (p.maxPlanilla != null && planilla > p.maxPlanilla + 1e-9) {
+      add('error', null, f, p.nombre + ': ' + planilla + ' h en la semana (máx ' + p.maxPlanilla + ')');
+    }
+    if (p.maxTrabajadas != null) {
+      if (trabajadas > p.maxTrabajadas + 1e-9) add('error', null, f, p.nombre + ': ' + trabajadas + ' h trabajadas (máx ' + p.maxTrabajadas + ')');
+      else if (trabajadas < p.maxTrabajadas - 1e-9) add('aviso', null, f, p.nombre + ': ' + trabajadas + ' h trabajadas (le faltan ' + (p.maxTrabajadas - trabajadas) + ')');
+    }
+    if (p.tipo === 'full') {
+      if (diasTrab > config.maxDiasFull) add('error', null, f, p.nombre + ': ' + diasTrab + ' días trabajados (máx ' + config.maxDiasFull + ')');
+      if (!tieneLibre && diasTrab >= 6) add('aviso', null, f, p.nombre + ': no tiene ningún día marcado "libre"');
+    }
+  });
+
+  // Reglas por día.
+  for (let d = 0; d < 7; d++) {
+    const turnos = [];
+    grilla.forEach(function (fila, f) { const t = parseTurno(fila[d]); if (t) turnos.push({ t: t, f: f }); });
+    const dem = demanda[d];
+
+    if (dem) {
+      const c = cobertura(turnos.map(function (x) { return x.t; }));
+      rangos(c, function (n) { return n === 0; }, dem.ini, dem.fin).forEach(function (r) {
+        add('error', d, null, DIAS[d] + ': barra vacía ' + r);
+      });
+      rangos(c, function (n, x) { return n > 0 && n < dem.minimo[x / PASO]; }, dem.ini, dem.fin).forEach(function (r) {
+        add('aviso', d, null, DIAS[d] + ': menos gente que la demanda ' + r);
+      });
+    }
+
+    if (config.diasSinReglaTraslape.indexOf(d) < 0) {
+      const am = turnos.filter(function (x) { return x.t.ini < corteAM; });
+      const pm = turnos.filter(function (x) { return x.t.ini >= corteAM; });
+      if (am.length === 1 && pm.length === 1) {
+        const tras = Math.min(am[0].t.fin, pm[0].t.fin) - Math.max(am[0].t.ini, pm[0].t.ini);
+        if (tras < config.traslapeMin) {
+          add('error', d, pm[0].f, DIAS[d] + ': 1 AM y 1 PM con ' + Math.max(0, tras) + ' min de traslape (mín ' + config.traslapeMin + ')');
+        }
+      }
+    }
+  }
+  return out;
+}
+
+if (typeof module !== 'undefined') {
+  module.exports = {
+    DIAS, parseTurno, textoTurno, aTexto, aMinutos, horasPlanilla, horasTrabajadas,
+    tipoSemana, parseDemanda, cobertura, leerDemanda, leerPlantillas, leerPartTime,
+    opcionesPartTime, generarSemana, revisarSemana,
+  };
+}

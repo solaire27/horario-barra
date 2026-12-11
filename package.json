@@ -1,0 +1,9 @@
+{
+  "name": "horario-barra",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Generador y revisor de horarios de la barra (Google Apps Script)",
+  "scripts": {
+    "test": "node --test"
+  }
+}

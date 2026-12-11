@@ -1,0 +1,4 @@
+{
+  "compilerOptions": { "checkJs": false, "target": "ES2020" },
+  "include": ["src/**/*.js", "node_modules/@types/google-apps-script"]
+}
