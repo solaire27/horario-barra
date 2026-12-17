@@ -206,3 +206,44 @@ test('revisar avisa si quien va AM tiene un día suelto en PM', () => {
   assert.equal(p[0].nivel, 'aviso');
   assert.equal(p[0].dia, 3);
 });
+
+// --- Miércoles hasta las 02:00 y reparto de part-time ---
+
+test('el miércoles la barra queda cubierta hasta las 02:00 en las 6 plantillas', () => {
+  assert.equal(demanda[2].fin, 26 * 60);
+  for (const clave of Object.keys(plantillas)) {
+    const fines = Object.values(plantillas[clave]).map((f) => L.parseTurno(f[2])).filter(Boolean).map((t) => t.fin);
+    assert.ok(Math.max(...fines) >= 26 * 60, clave + ': nadie cierra el miércoles a las 02:00');
+  }
+});
+
+test('con 2 full time de noche, el part-time va AM (sábado 26-dic)', () => {
+  const r = L.generarSemana({ anio: 2026, mes: 12, dia: 21 }, CONFIG, plantillas, partTime, demanda);
+  assert.equal(r.clave, 'C-E');
+  const maria = L.parseTurno(r.grilla[fila('Maria')][5]);
+  assert.ok(maria && maria.ini <= 12 * 60, 'Maria el sábado: ' + r.grilla[fila('Maria')][5]);
+});
+
+test('fallasRepartoPart: todos de noche o todos AM con 2 part-time es falla', () => {
+  const t = L.parseTurno;
+  const fullNoche = [t('10:00-17:00'), t('19:00-02:30'), t('15:00-00:00')];
+  assert.equal(L.fallasRepartoPart(fullNoche, [t('19:00-02:30')], CONFIG), 1);
+  assert.equal(L.fallasRepartoPart(fullNoche, [t('13:30-21:00')], CONFIG), 1); // 13:30 no cuenta como AM
+  assert.equal(L.fallasRepartoPart(fullNoche, [t('10:30-17:30')], CONFIG), 0);
+  assert.equal(L.fallasRepartoPart(fullNoche, [t('10:30-17:30'), t('10:00-18:00')], CONFIG), 1);
+  assert.equal(L.fallasRepartoPart(fullNoche, [t('10:30-17:30'), t('18:00-02:00')], CONFIG), 0);
+  // Con 1 solo full time de noche no aplica.
+  assert.equal(L.fallasRepartoPart([t('10:00-19:00'), t('19:00-02:30')], [t('19:00-02:30')], CONFIG), 0);
+});
+
+test('revisar avisa cuando el reparto de part-time no se cumple', () => {
+  const g = semanaVacia();
+  g[fila('Nicolas')][5] = '10:00-17:00';
+  g[fila('Evandro')][5] = '19:00-02:30';
+  g[fila('Javi')][5] = '15:00-00:00';
+  g[fila('Maria')][5] = '19:00-02:30';
+  const p = L.revisarSemana(g, CONFIG, demanda, {}).filter((x) => x.msg.includes('un part-time debería ir AM'));
+  assert.equal(p.length, 1);
+  assert.equal(p[0].nivel, 'aviso');
+  assert.equal(p[0].dia, 5);
+});

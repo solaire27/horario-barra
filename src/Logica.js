@@ -246,17 +246,35 @@ function opcionesPartTime(persona, reglas) {
   return out;
 }
 
+/**
+ * Regla de reparto: si ya hay N full time de noche, los part-time de ese día no pueden ir todos de noche;
+ * y si son dos o más, tampoco todos AM. Devuelve cuántas veces se rompe la regla ese día (0 = ok).
+ */
+function fallasRepartoPart(turnosFull, turnosPart, config) {
+  if (!config.fullNocheParaPartAM || !turnosPart.length) return 0;
+  const corte = aMinutos(config.corteAM);
+  const fullNoche = turnosFull.filter(function (t) { return t.ini >= corte; }).length;
+  if (fullNoche < config.fullNocheParaPartAM) return 0;
+  const maxAM = aMinutos(config.inicioMaxPartAM || config.corteAM);
+  const partAM = turnosPart.filter(function (t) { return t.ini <= maxAM; }).length;
+  let fallas = 0;
+  if (partAM === 0) fallas++;
+  if (turnosPart.length >= 2 && partAM === turnosPart.length) fallas++;
+  return fallas;
+}
+
 /** Cuánta gente falta (en bloques de 15 min) en un día. */
 function deficitDia(turnos, dem) {
-  if (!dem) return { falta: 0, sobra: 0 };
+  if (!dem) return { falta: 0, sobra: 0, vacio: 0 };
   const c = cobertura(turnos);
-  let falta = 0, sobra = 0;
+  let falta = 0, sobra = 0, vacio = 0;
   for (let x = dem.ini; x < dem.fin; x += PASO) {
     const i = x / PASO;
+    if (c[i] === 0) vacio++;
     if (c[i] < dem.minimo[i]) falta += dem.minimo[i] - c[i];
     else sobra += c[i] - dem.minimo[i];
   }
-  return { falta: falta, sobra: sobra };
+  return { falta: falta, sobra: sobra, vacio: vacio };
 }
 
 /**
@@ -312,12 +330,14 @@ function generarSemana(lunes, config, plantillas, partTime, demanda, semanasPrev
   const extra = DIAS.map(function () { return []; });
   const buscar = function (k, ordenTotal, elegidas) {
     if (k === parts.length) {
-      let falta = 0, sobra = 0;
+      let falta = 0, sobra = 0, reparto = 0, vacio = 0;
       for (let d = 0; d < 7; d++) {
         const r = deficitDia(base[d].concat(extra[d]), demanda[d]);
-        falta += r.falta; sobra += r.sobra;
+        falta += r.falta; sobra += r.sobra; vacio += r.vacio;
+        reparto += fallasRepartoPart(base[d], extra[d], config);
       }
-      const puntaje = falta * 1000 + sobra + ordenTotal * 0.01;
+      // Prioridad: 1) barra nunca vacía, 2) reparto de part-time, 3) Demanda.
+      const puntaje = vacio * 1e9 + reparto * 1e7 + falta * 1000 + sobra + ordenTotal * 0.01;
       if (!mejor || puntaje < mejor.puntaje) mejor = { puntaje: puntaje, elegidas: elegidas.slice(), falta: falta };
       return;
     }
@@ -445,6 +465,13 @@ function revisarSemana(grilla, config, demanda, lunesSiguiente, equipo, amEspera
       });
     }
 
+    const full = turnos.filter(function (x) { return config.personas[x.f].tipo === 'full'; }).map(function (x) { return x.t; });
+    const part = turnos.filter(function (x) { return config.personas[x.f].tipo === 'part'; }).map(function (x) { return x.t; });
+    if (fallasRepartoPart(full, part, config) > 0) {
+      add('aviso', d, null, DIAS[d] + ': ya hay ' + config.fullNocheParaPartAM +
+        ' full time de noche; un part-time debería ir AM (y si son dos, uno AM y otro de noche)');
+    }
+
     if (config.diasSinReglaTraslape.indexOf(d) < 0) {
       const am = turnos.filter(function (x) { return x.t.ini < corteAM; });
       const pm = turnos.filter(function (x) { return x.t.ini >= corteAM; });
@@ -463,6 +490,6 @@ if (typeof module !== 'undefined') {
   module.exports = {
     DIAS, parseTurno, textoTurno, aTexto, aMinutos, horasPlanilla, horasTrabajadas,
     tipoSemana, equipoDomingo, genteDomingo, conteoAM, fueSemanaAM, quienVaAM, decidirAM, letraDeAM, parseDemanda, cobertura, leerDemanda, leerPlantillas, leerPartTime,
-    opcionesPartTime, generarSemana, revisarSemana,
+    opcionesPartTime, fallasRepartoPart, generarSemana, revisarSemana,
   };
 }

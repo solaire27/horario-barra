@@ -40,6 +40,10 @@ const CONFIG = {
   traslapeMin: 60,          // minutos de traslape si hay 1 AM + 1 PM
   diasSinReglaTraslape: [3], // 3 = jueves (0 = lunes)
   diasReglaMedianoche: [3, 4, 5, 6], // jue-dom: si mañana es 'libre', salir a las 00:00 máx.
+  // Si un día ya hay esta cantidad de full time de noche, un part-time va AM
+  // (y si trabajan dos part-time, uno AM y otro de noche).
+  fullNocheParaPartAM: 2,
+  inicioMaxPartAM: '12:00', // un part-time cuenta como AM solo si entra a esta hora o antes
 
   // Textos válidos que no son turno.
   estados: ['no', 'libre', 'vacaciones', 'compensado', 'licencia', 'feriado'],
@@ -57,28 +61,28 @@ const CONFIG = {
     // "Semana" = tipo AM + equipo del domingo. Cada una sale de una semana real:
     plantillas: [
       // A-E: Evandro AM, domingo Evandro (adaptada del 3-ago con los días libres actuales)
-      ['A-E', 'Nicolas', '10:00-19:00', 'libre', '16:00-01:00', '17:00-02:00', '17:30-02:30', '15:30-00:00', 'libre'],
+      ['A-E', 'Nicolas', '10:00-19:00', 'libre', '17:00-02:00', '17:00-02:00', '17:30-02:30', '15:30-00:00', 'libre'],
       ['A-E', 'Evandro', 'libre', '10:00-18:00', '10:00-18:00', '10:00-17:30', '10:00-17:00', '10:00-17:00', '10:00-17:30'],
       ['A-E', 'Javi', '16:00-01:00', '16:00-01:00', 'libre', '17:00-02:00', '17:30-02:30', '15:30-00:00', 'libre'],
       // A-N: Evandro AM, domingo Nico + Javi (16-nov)
-      ['A-N', 'Nicolas', '10:00-18:00', 'libre', '17:00-01:00', '19:30-02:00', '19:30-02:30', '10:00-18:00', '14:00-21:30'],
+      ['A-N', 'Nicolas', '10:00-18:00', 'libre', '18:00-02:00', '19:30-02:00', '19:30-02:30', '10:00-18:00', '14:00-21:30'],
       ['A-N', 'Evandro', 'libre', '10:00-19:00', '10:00-19:00', '10:00-19:00', '10:00-19:00', '10:00-18:30', 'libre'],
       ['A-N', 'Javi', '17:00-01:00', '17:00-01:00', 'libre', '19:00-02:00', '19:00-02:30', '19:00-02:30', '17:00-00:00'],
       // B-E: Javi AM todos sus días, domingo Evandro (23-nov, con tu cambio del jueves)
       ['B-E', 'Nicolas', '17:00-01:00', 'libre', '10:00-19:00', '17:00-02:00', '17:00-02:30', '15:00-00:00', 'libre'],
-      ['B-E', 'Evandro', 'libre', '17:00-01:00', '17:00-01:00', '19:00-02:00', '19:00-02:30', '19:00-02:30', '17:00-00:00'],
+      ['B-E', 'Evandro', 'libre', '17:00-01:00', '18:00-02:00', '19:00-02:00', '19:00-02:30', '19:00-02:30', '17:00-00:00'],
       ['B-E', 'Javi', '10:00-19:00', '10:00-19:00', 'libre', '10:00-19:00', '10:00-19:00', '10:00-18:30', 'libre'],
       // B-N: Javi AM los 6 días que trabaja, domingo Nico + Javi (armada con el patrón AM de 6 días)
       ['B-N', 'Nicolas', '17:00-01:00', 'libre', '10:00-18:00', '19:00-02:00', '19:30-02:30', '19:00-02:30', '14:00-21:30'],
-      ['B-N', 'Evandro', 'libre', '16:00-01:00', '16:30-01:00', '17:00-02:00', '17:30-02:30', '15:00-00:00', 'libre'],
+      ['B-N', 'Evandro', 'libre', '16:30-01:00', '17:00-02:00', '17:00-02:00', '17:30-02:30', '15:00-00:00', 'libre'],
       ['B-N', 'Javi', '10:00-18:00', '10:00-18:00', 'libre', '10:00-18:00', '10:00-17:00', '10:00-17:00', '10:00-17:00'],
       // C-E: Nicolas AM, domingo Evandro (9-nov)
       ['C-E', 'Nicolas', '10:00-19:30', 'libre', '10:00-19:30', '10:00-19:30', '10:00-19:00', '10:00-17:00', 'libre'],
-      ['C-E', 'Evandro', 'libre', '10:00-18:00', '17:00-01:00', '19:00-02:00', '19:00-02:30', '19:00-02:30', '14:30-21:30'],
+      ['C-E', 'Evandro', 'libre', '10:00-18:00', '18:00-02:00', '19:00-02:00', '19:00-02:30', '19:00-02:30', '14:30-21:30'],
       ['C-E', 'Javi', '16:30-01:00', '16:30-01:00', 'libre', '17:00-02:00', '10:00-19:30', '15:00-00:00', 'libre'],
       // C-N: Nicolas AM, domingo Nico + Javi (21-sep)
       ['C-N', 'Nicolas', '10:00-18:00', 'libre', '10:00-18:00', '10:00-18:00', '10:00-17:00', '10:00-17:00', '10:00-17:00'],
-      ['C-N', 'Evandro', 'libre', '16:00-01:00', '16:00-01:00', '17:00-02:00', '17:00-02:30', '16:00-00:00', 'libre'],
+      ['C-N', 'Evandro', 'libre', '16:00-01:00', '17:00-02:00', '17:00-02:00', '17:00-02:30', '16:00-00:00', 'libre'],
       ['C-N', 'Javi', '17:00-01:00', '10:00-17:30', 'libre', '19:00-02:00', '19:00-02:30', '19:00-02:30', '14:00-21:30'],
     ],
     partTime: [
@@ -91,7 +95,7 @@ const CONFIG = {
       // Día, inicio cobertura, cierre, mínimo de personas por rango
       ['lunes', '10:00', '01:00', '10:00-01:00=1'],
       ['martes', '10:00', '01:00', '10:00-01:00=1'],
-      ['miercoles', '10:00', '01:00', '10:00-01:00=1'],
+      ['miercoles', '10:00', '02:00', '10:00-02:00=1'],
       ['jueves', '10:00', '02:00', '10:00-02:00=1; 19:30-02:00=2'],
       ['viernes', '10:00', '02:30', '10:00-02:30=1; 10:30-17:00=2; 19:00-00:00=3; 00:00-02:30=2'],
       ['sabado', '10:00', '02:30', '10:00-02:30=1; 19:00-02:30=2; 19:00-00:00=3'],
